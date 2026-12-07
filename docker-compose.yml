@@ -1,0 +1,92 @@
+name: drogia
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: drogia-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Define MYSQL_ROOT_PASSWORD en .env}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-drogia123}"
+      MYSQL_USER: "${MYSQL_USER:-drogia}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Define MYSQL_PASSWORD en .env}"
+      TZ: "${TZ:-America/Lima}"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    networks: [drogia_net]
+
+  backend:
+    build: { context: ./backend, dockerfile: Dockerfile }
+    image: drogia-backend:local
+    container_name: drogia-backend
+    restart: unless-stopped
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-drogia123}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+      SPRING_DATASOURCE_USERNAME: "${MYSQL_USER:-drogia}"
+      SPRING_DATASOURCE_PASSWORD: "${MYSQL_PASSWORD:?Define MYSQL_PASSWORD en .env}"
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      APP_CORS_ALLOWED_ORIGINS: "${APP_CORS_ALLOWED_ORIGINS:-*}"
+      APP_SEED_ENABLED: "${APP_SEED_ENABLED:-true}"
+      JWT_SECRET: "${JWT_SECRET:?Define JWT_SECRET en .env}"
+      JWT_EXPIRATION_MS: "${JWT_EXPIRATION_MS:-3600000}"
+      GMAIL_USER: "${GMAIL_USER:-}"
+      GMAIL_APP_PASSWORD: "${GMAIL_APP_PASSWORD:-}"
+      GMAIL_INGESTA_ENABLED: "${GMAIL_INGESTA_ENABLED:-false}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-3.5-flash}"
+      STORAGE_BASE_PATH: /app/storage
+      LOGGING_FILE_NAME: /app/logs/drogia-backend.log
+      TZ: "${TZ:-America/Lima}"
+    volumes:
+      - backend_storage:/app/storage
+      - backend_logs:/app/logs
+    depends_on:
+      mysql: { condition: service_healthy }
+    networks: [drogia_net]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args: { VITE_API_BASE_URL: /api }
+    image: drogia-frontend:local
+    container_name: drogia-frontend
+    restart: unless-stopped
+    depends_on:
+      backend: { condition: service_healthy }
+    networks: [drogia_net]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: drogia-cloudflared
+    restart: unless-stopped
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on:
+      frontend: { condition: service_healthy }
+    networks: [drogia_net]
+    profiles: ["cloudflare"]
+
+  cloudflared-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: drogia-cloudflared-quick
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--url", "http://frontend:80"]
+    depends_on:
+      frontend: { condition: service_healthy }
+    networks: [drogia_net]
+    profiles: ["cloudflare-quick"]
+
+volumes:
+  mysql_data:
+  backend_storage:
+  backend_logs:
+networks:
+  drogia_net:
+    driver: bridge
